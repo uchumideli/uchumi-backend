@@ -15,6 +15,7 @@ const adminRouter = require('./routes/admin');
 const branchesRouter = require('./routes/branches');
 const promoBannersRouter = require('./routes/promo-banners');
 const announcementsRouter = require('./routes/announcements');
+const mpesaRouter = require('./routes/mpesa');
 const { router: customerAuthRouter, attachCustomerIfPresent } = require('./routes/customer-auth');
 
 const app = express();
@@ -34,10 +35,8 @@ app.use('/api/admin', adminRouter);
 app.use('/api/branches', branchesRouter);
 app.use('/api/promo-banners', promoBannersRouter);
 app.use('/api/announcements', announcementsRouter);
+app.use('/api/mpesa', mpesaRouter);
 app.use('/api/customer-auth', customerAuthRouter);
-
-// --- M-Pesa routes go here once credentials are confirmed reusable ---
-// app.use('/api/mpesa', require('./routes/mpesa'));
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Not found' });
