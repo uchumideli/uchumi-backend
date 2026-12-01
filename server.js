@@ -36,6 +36,8 @@ app.use('/api/branches', branchesRouter);
 app.use('/api/promo-banners', promoBannersRouter);
 app.use('/api/announcements', announcementsRouter);
 app.use('/api/mpesa', mpesaRouter);
+// Neutral address for Safaricom's payment results (no "mpesa" in the path)
+app.post('/api/payments/hook/:secret', mpesaRouter.callbackHandler);
 app.use('/api/customer-auth', customerAuthRouter);
 
 app.use((req, res) => {
