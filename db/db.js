@@ -160,6 +160,20 @@ async function initSchema() {
       customer_phone TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
+    // Every callback Safaricom sends us, kept as a permanent audit trail.
+    // Matters for real money: if a customer says "I paid", this is the record.
+    `CREATE TABLE IF NOT EXISTS mpesa_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      checkout_request_id TEXT,
+      order_code TEXT,
+      result_code INTEGER,
+      result_desc TEXT,
+      amount REAL,
+      receipt TEXT,
+      phone TEXT,
+      raw TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
     `CREATE TABLE IF NOT EXISTS announcements (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       message TEXT NOT NULL,
@@ -231,6 +245,20 @@ async function initSchema() {
   // stored as plain text — this is a display/planning field, not used in any calculation.
   if (!orderColNames.includes('delivery_slot')) {
     await client.execute('ALTER TABLE orders ADD COLUMN delivery_slot TEXT');
+  }
+
+  // M-Pesa payment tracking. mpesa_receipt already exists from the original
+  // schema; these record the live state of the STK push for each order.
+  for (const [col, type] of [
+    ['mpesa_checkout_id', 'TEXT'],
+    ['mpesa_status', 'TEXT'],
+    ['mpesa_result_desc', 'TEXT'],
+    ['mpesa_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+    ['mpesa_last_push_at', 'TEXT'],
+  ]) {
+    if (!orderColNames.includes(col)) {
+      await client.execute(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
+    }
   }
 
   // placement on promo_banners: existing banners created before this column
