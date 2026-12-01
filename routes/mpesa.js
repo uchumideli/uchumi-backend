@@ -111,7 +111,7 @@ async function sendStkPush({ amount, phone, accountRef, description }) {
     PartyA: phone,
     PartyB: c.partyB,
     PhoneNumber: phone,
-    CallBackURL: `${c.callbackBase}/api/mpesa/callback/${c.callbackSecret}`,
+    CallBackURL: `${c.callbackBase}/api/payments/hook/${c.callbackSecret}`,
     AccountReference: String(accountRef).slice(0, 12),
     TransactionDesc: String(description || 'Uchumi order').slice(0, 13),
   };
@@ -271,13 +271,20 @@ function secretMatches(given) {
 // Daraja doesn't sign its callbacks, so the secret in the URL is what proves
 // a request came from the party we gave the URL to. We always answer 200 once
 // the secret checks out, so Safaricom doesn't keep retrying.
-router.post('/callback/:secret', async (req, res) => {
-  if (!secretMatches(req.params.secret)) return res.status(404).json({ error: 'Not found' });
+async function handleCallback(req, res) {
+  if (!secretMatches(req.params.secret)) {
+    console.warn('M-Pesa callback refused: the secret in the address did not match MPESA_CALLBACK_SECRET');
+    return res.status(404).json({ error: 'Not found' });
+  }
   const ack = { ResultCode: 0, ResultDesc: 'Accepted' };
 
   try {
     const cb = req.body && req.body.Body && req.body.Body.stkCallback;
-    if (!cb) return res.json(ack);
+    if (!cb) {
+      console.warn('M-Pesa callback arrived but had no stkCallback body');
+      return res.json(ack);
+    }
+    console.log(`M-Pesa callback received: checkout=${cb.CheckoutRequestID} resultCode=${cb.ResultCode}`);
 
     const items = {};
     for (const it of (cb.CallbackMetadata && cb.CallbackMetadata.Item) || []) items[it.Name] = it.Value;
@@ -320,7 +327,13 @@ router.post('/callback/:secret', async (req, res) => {
     console.error('callback error:', e);
     res.json(ack); // acknowledge anyway; the audit row / status query will reconcile
   }
-});
+}
+
+// Mounted here at the original address, and in server.js at a neutral
+// address with no "mpesa" in it, since some developers report Safaricom
+// silently dropping callbacks sent to addresses containing that word.
+router.post('/callback/:secret', handleCallback);
+router.callbackHandler = handleCallback;
 
 // ---- Admin tools: check the setup and run a safe test ----------------------
 
@@ -332,7 +345,7 @@ router.get('/config-check', requireAuth, requireRole('admin'), async (req, res) 
   const result = {
     environment: c.env,
     base_url: c.baseUrl,
-    callback_url: c.callbackBase && c.callbackSecret ? `${c.callbackBase}/api/mpesa/callback/••••••` : null,
+    callback_url: c.callbackBase && c.callbackSecret ? `${c.callbackBase}/api/payments/hook/••••••` : null,
     settings: {
       MPESA_CONSUMER_KEY: !!c.key, MPESA_CONSUMER_SECRET: !!c.secret, MPESA_SHORTCODE: !!c.shortcode,
       MPESA_PASSKEY: !!c.passkey, MPESA_CALLBACK_URL: !!c.callbackBase, MPESA_CALLBACK_SECRET: !!c.callbackSecret,
@@ -369,6 +382,35 @@ router.post('/test-push', requireAuth, requireRole('admin'), async (req, res) =>
       return res.status(502).json({ error: data.errorMessage || data.CustomerMessage || 'Daraja rejected the request', detail: data });
     }
     res.json({ sent: true, checkout_request_id: data.CheckoutRequestID, message: data.CustomerMessage });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /api/mpesa/test-query   Body: { checkout_request_id } — admin only.
+// Asks Safaricom directly what happened to a prompt, so a test can be
+// settled even when the callback never reaches us. Also tells you whether
+// the callback DID arrive, which is the thing we're trying to prove.
+router.post('/test-query', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    const id = req.body.checkout_request_id;
+    if (!id) return res.status(400).json({ error: 'checkout_request_id is required' });
+    if (missingConfig().length) return res.status(400).json({ error: 'M-Pesa settings are incomplete' });
+    const q = await queryStkStatus(id);
+    const hasResult = q && q.ResultCode !== undefined && q.ResultCode !== null && q.ResultCode !== '';
+    if (!hasResult) {
+      return res.json({ done: false, message: q.errorMessage || 'Safaricom has not finished processing this yet. Try again in a few seconds.' });
+    }
+    const code = Number(q.ResultCode);
+    const existing = await db.get('SELECT id FROM mpesa_events WHERE checkout_request_id = ?', [id]);
+    if (!existing) {
+      await db.run(
+        `INSERT INTO mpesa_events (checkout_request_id, order_code, result_code, result_desc, raw) VALUES (?, NULL, ?, ?, ?)`,
+        [id, code, `${q.ResultDesc || ''} (found by asking Safaricom; the callback did not arrive)`, JSON.stringify(q).slice(0, 4000)]
+      );
+    }
+    res.json({ done: true, result_code: code, result_desc: q.ResultDesc || null, callback_received: !!existing });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });
