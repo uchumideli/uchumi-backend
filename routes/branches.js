@@ -3,6 +3,7 @@ const express = require('express');
 const db = require('../db/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
+const { isPlausibleLocation } = require('../lib/delivery');
 const router = express.Router();
 
 // GET /api/branches — list all branches (public, the storefront needs this
@@ -24,6 +25,7 @@ router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
     if (!name || latitude == null || longitude == null) {
       return res.status(400).json({ error: 'name, latitude, and longitude are required' });
     }
+    if (!isPlausibleLocation(latitude, longitude)) return res.status(400).json({ error: "Those coordinates don't look right for Kenya (latitude should be around -1, longitude around 36). Check they haven't been swapped." });
     const result = await db.run(
       'INSERT INTO branches (name, address, latitude, longitude) VALUES (?, ?, ?, ?)',
       [name, address || null, latitude, longitude]
@@ -48,6 +50,7 @@ router.put('/:id', requireAuth, requireRole('admin'), async (req, res) => {
     }
     const merged = { ...existing, ...updates };
 
+    if (!isPlausibleLocation(merged.latitude, merged.longitude)) return res.status(400).json({ error: "Those coordinates don't look right for Kenya (latitude should be around -1, longitude around 36). Check they haven't been swapped." });
     await db.run(
       'UPDATE branches SET name=?, address=?, latitude=?, longitude=? WHERE id=?',
       [merged.name, merged.address, merged.latitude, merged.longitude, req.params.id]
