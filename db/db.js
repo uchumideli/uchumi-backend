@@ -224,6 +224,9 @@ async function initSchema() {
   if (!productColNames.includes('barcode')) {
     await client.execute('ALTER TABLE products ADD COLUMN barcode TEXT');
   }
+  if (!productColNames.includes('is_favourite')) {
+    await client.execute('ALTER TABLE products ADD COLUMN is_favourite INTEGER NOT NULL DEFAULT 0');
+  }
   await client.execute('CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)');
   const catCols = (await client.execute('PRAGMA table_info(categories)')).rows.map(c => c.name);
   if (!catCols.includes('sort_order')) {
