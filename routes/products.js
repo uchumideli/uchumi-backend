@@ -204,7 +204,7 @@ router.put('/:id', requireAuth, requireRole('admin'), async (req, res) => {
     const existing = await db.get('SELECT * FROM products WHERE id = ?', [req.params.id]);
     if (!existing) return res.status(404).json({ error: 'Product not found' });
 
-    const fields = ['name', 'code', 'barcode', 'unit', 'price', 'original_price', 'category_id', 'vat_rate', 'description', 'stock_qty', 'is_active', 'image_url', 'branch_id'];
+    const fields = ['name', 'code', 'barcode', 'unit', 'price', 'original_price', 'category_id', 'vat_rate', 'description', 'stock_qty', 'is_active', 'image_url', 'branch_id', 'is_favourite'];
     const updates = {};
     for (const f of fields) {
       if (req.body[f] !== undefined) updates[f] = req.body[f];
@@ -212,9 +212,9 @@ router.put('/:id', requireAuth, requireRole('admin'), async (req, res) => {
     const merged = { ...existing, ...updates };
 
     await db.run(`
-      UPDATE products SET name=?, code=?, barcode=?, unit=?, price=?, original_price=?, category_id=?, vat_rate=?, description=?, stock_qty=?, is_active=?, image_url=?, branch_id=?
+      UPDATE products SET name=?, code=?, barcode=?, unit=?, price=?, original_price=?, category_id=?, vat_rate=?, description=?, stock_qty=?, is_active=?, image_url=?, branch_id=?, is_favourite=?
       WHERE id=?
-    `, [merged.name, merged.code, merged.barcode, merged.unit, merged.price, merged.original_price, merged.category_id, merged.vat_rate, merged.description, merged.stock_qty, merged.is_active, merged.image_url, merged.branch_id, req.params.id]);
+    `, [merged.name, merged.code, merged.barcode, merged.unit, merged.price, merged.original_price, merged.category_id, merged.vat_rate, merged.description, merged.stock_qty, merged.is_active, merged.image_url, merged.branch_id, merged.is_favourite ? 1 : 0, req.params.id]);
 
     res.json({ updated: true });
   } catch (e) {
