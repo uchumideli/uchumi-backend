@@ -42,14 +42,22 @@ router.get('/', async (req, res) => {
 
     if (!showInactiveToo) conditions.push('p.is_active = 1');
     conditions.push('p.is_draft = 0'); // drafts only ever show via GET /api/products/drafts
+    // THE RULE: a product reaches the shop only once it has a photo. Admin
+    // views (include_inactive=1 with an admin token) still see everything.
+    if (!showInactiveToo) conditions.push("p.image_url IS NOT NULL AND TRIM(p.image_url) <> ''");
     if (category) { conditions.push('c.name = ?'); params.push(category); }
-    if (q) { conditions.push('(p.name LIKE ? OR p.code LIKE ?)'); params.push(`%${q}%`, `%${q}%`); }
+    if (q) {
+      if (showInactiveToo) { conditions.push('(p.name LIKE ? OR p.code LIKE ? OR p.barcode LIKE ?)'); params.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+      else { conditions.push('p.name LIKE ?'); params.push(`%${q}%`); }
+    }
     if (branch_id) { conditions.push('(p.branch_id IS NULL OR p.branch_id = ?)'); params.push(branch_id); }
 
     if (conditions.length) sql += ' WHERE ' + conditions.join(' AND ');
     sql += ' ORDER BY p.name ASC';
 
     const rows = await db.all(sql, params);
+    // Shoppers never receive internal codes or barcodes.
+    if (!showInactiveToo) rows.forEach(r => { delete r.code; delete r.barcode; });
     res.json(rows);
   } catch (e) {
     console.error(e);
@@ -77,6 +85,52 @@ router.get('/drafts', requireAuth, requireRole('admin'), async (req, res) => {
   }
 });
 
+// ---- Photo Scanner endpoints (any logged-in staff member) ----
+const STAFF = ['admin', 'branch_admin', 'staff'];
+
+// GET /api/products/lookup?q= — find an item by barcode, internal reference
+// or name. Exact barcode/reference matches come first. Includes drafts and
+// items without a photo (that is exactly what staff are looking for).
+router.get('/lookup', requireAuth, requireRole(...STAFF), async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2) return res.json([]);
+    const rows = await db.all(`
+      SELECT p.id, p.name, p.unit, p.price, p.code, p.barcode, p.image_url, p.is_draft, p.is_active,
+             p.category_id, c.name AS category_name,
+             CASE WHEN p.barcode = ? OR p.code = ? THEN 0 ELSE 1 END AS rank
+      FROM products p LEFT JOIN categories c ON c.id = p.category_id
+      WHERE p.barcode = ? OR p.code = ? OR p.name LIKE ? OR p.code LIKE ? OR p.barcode LIKE ?
+      ORDER BY rank ASC, p.name ASC LIMIT 25
+    `, [q, q, q, q, `%${q}%`, `%${q}%`, `%${q}%`]);
+    res.json(rows.map(r => ({ ...r, has_photo: !!(r.image_url && String(r.image_url).trim()) })));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Lookup failed' });
+  }
+});
+
+// PUT /api/products/:id/photo — attach a photo (and optionally fix the
+// category). This is what puts the item on the shop: it clears draft status
+// and activates it.
+router.put('/:id/photo', requireAuth, requireRole(...STAFF), async (req, res) => {
+  try {
+    const existing = await db.get('SELECT * FROM products WHERE id = ?', [req.params.id]);
+    if (!existing) return res.status(404).json({ error: 'Product not found' });
+    const url = String(req.body.image_url || '').trim();
+    if (!/^(https:\/\/|data:image\/)/i.test(url) || url.length > 2000000) {
+      return res.status(400).json({ error: 'A valid https photo link is required' });
+    }
+    const categoryId = req.body.category_id !== undefined && req.body.category_id !== '' ? req.body.category_id : existing.category_id;
+    await db.run('UPDATE products SET image_url = ?, category_id = ?, is_draft = 0, is_active = 1 WHERE id = ?',
+      [url, categoryId, req.params.id]);
+    res.json({ updated: true, live: true });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to save photo' });
+  }
+});
+
 // GET /api/products/:id — single product detail
 router.get('/:id', async (req, res) => {
   try {
@@ -88,6 +142,10 @@ router.get('/:id', async (req, res) => {
     `, [req.params.id]);
 
     if (!row) return res.status(404).json({ error: 'Product not found' });
+    if (!isRequestingAdmin(req) && (row.is_draft || !row.is_active || !row.image_url)) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+    if (!isRequestingAdmin(req)) { delete row.code; delete row.barcode; }
     res.json(row);
   } catch (e) {
     console.error(e);
@@ -98,7 +156,7 @@ router.get('/:id', async (req, res) => {
 // GET /api/categories — list all categories
 router.get('/meta/categories', async (req, res) => {
   try {
-    const rows = await db.all('SELECT * FROM categories ORDER BY name ASC');
+    const rows = await db.all('SELECT * FROM categories ORDER BY sort_order ASC, name ASC');
     res.json(rows);
   } catch (e) {
     console.error(e);
@@ -106,17 +164,32 @@ router.get('/meta/categories', async (req, res) => {
   }
 });
 
+// POST /api/products/meta/categories — create a new category (admin)
+router.post('/meta/categories', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 60) return res.status(400).json({ error: 'Category name must be 2–60 characters' });
+    const dup = await db.get('SELECT id, name FROM categories WHERE LOWER(name) = ?', [name.toLowerCase()]);
+    if (dup) return res.json({ id: dup.id, name: dup.name, existed: true });
+    const r = await db.run('INSERT INTO categories (name, sort_order) VALUES (?, 100)', [name]);
+    res.status(201).json({ id: r.lastInsertRowid, name });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to create category' });
+  }
+});
+
 // POST /api/products — create a new product (staff only)
 router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
   try {
-    const { name, code, unit, price, original_price, category_id, vat_rate, description, stock_qty, image_url, branch_id } = req.body;
+    const { name, code, barcode, unit, price, original_price, category_id, vat_rate, description, stock_qty, image_url, branch_id } = req.body;
     if (!name || price == null) {
       return res.status(400).json({ error: 'name and price are required' });
     }
     const result = await db.run(`
-      INSERT INTO products (name, code, unit, price, original_price, category_id, vat_rate, description, stock_qty, image_url, branch_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [name, code || null, unit || null, price, original_price || null, category_id || null, vat_rate || 0, description || null, stock_qty || 0, image_url || null, branch_id || null]);
+      INSERT INTO products (name, code, barcode, unit, price, original_price, category_id, vat_rate, description, stock_qty, image_url, branch_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [name, code || null, barcode || null, unit || null, price, original_price || null, category_id || null, vat_rate || 0, description || null, stock_qty || 0, image_url || null, branch_id || null]);
 
     res.status(201).json({ id: result.lastInsertRowid });
   } catch (e) {
@@ -131,7 +204,7 @@ router.put('/:id', requireAuth, requireRole('admin'), async (req, res) => {
     const existing = await db.get('SELECT * FROM products WHERE id = ?', [req.params.id]);
     if (!existing) return res.status(404).json({ error: 'Product not found' });
 
-    const fields = ['name', 'code', 'unit', 'price', 'original_price', 'category_id', 'vat_rate', 'description', 'stock_qty', 'is_active', 'image_url', 'branch_id'];
+    const fields = ['name', 'code', 'barcode', 'unit', 'price', 'original_price', 'category_id', 'vat_rate', 'description', 'stock_qty', 'is_active', 'image_url', 'branch_id'];
     const updates = {};
     for (const f of fields) {
       if (req.body[f] !== undefined) updates[f] = req.body[f];
@@ -139,9 +212,9 @@ router.put('/:id', requireAuth, requireRole('admin'), async (req, res) => {
     const merged = { ...existing, ...updates };
 
     await db.run(`
-      UPDATE products SET name=?, code=?, unit=?, price=?, original_price=?, category_id=?, vat_rate=?, description=?, stock_qty=?, is_active=?, image_url=?, branch_id=?
+      UPDATE products SET name=?, code=?, barcode=?, unit=?, price=?, original_price=?, category_id=?, vat_rate=?, description=?, stock_qty=?, is_active=?, image_url=?, branch_id=?
       WHERE id=?
-    `, [merged.name, merged.code, merged.unit, merged.price, merged.original_price, merged.category_id, merged.vat_rate, merged.description, merged.stock_qty, merged.is_active, merged.image_url, merged.branch_id, req.params.id]);
+    `, [merged.name, merged.code, merged.barcode, merged.unit, merged.price, merged.original_price, merged.category_id, merged.vat_rate, merged.description, merged.stock_qty, merged.is_active, merged.image_url, merged.branch_id, req.params.id]);
 
     res.json({ updated: true });
   } catch (e) {
@@ -164,6 +237,9 @@ router.put('/:id/publish', requireAuth, requireRole('admin'), async (req, res) =
       if (req.body[f] !== undefined) updates[f] = req.body[f];
     }
     const merged = { ...existing, ...updates };
+    if (!merged.image_url || !String(merged.image_url).trim()) {
+      return res.status(400).json({ error: 'Add a photo first — products only appear on the shop with a photo.' });
+    }
 
     await db.run(`
       UPDATE products SET stock_qty=?, image_url=?, branch_id=?, category_id=?, price=?, code=?, unit=?, is_draft=0, is_active=1
@@ -259,10 +335,13 @@ router.post('/bulk-delete', requireAuth, requireRole('admin'), async (req, res) 
 // import (e.g. an updated price list) stays safe to repeat.
 router.post('/bulk-import', requireAuth, requireRole('admin'), async (req, res) => {
   try {
-    const { products } = req.body;
+    const { products, category: batchCategory } = req.body;
     if (!Array.isArray(products) || products.length === 0) {
       return res.status(400).json({ error: 'products must be a non-empty array' });
     }
+    // The category chosen on the Import screen applies to every row that
+    // doesn't carry its own category.
+    const defaultCategory = batchCategory ? String(batchCategory).trim() : '';
 
     let created = 0;
     let updated = 0;
@@ -298,14 +377,15 @@ router.post('/bulk-import', requireAuth, requireRole('admin'), async (req, res) 
           errors.push(`Skipped "${p.name || '(no name)'}" — missing name or price`);
           continue;
         }
-        const categoryId = await getOrCreateCategoryId(p.category);
-        const existing = p.code ? await db.get('SELECT id FROM products WHERE code = ?', [p.code]) : null;
+        const categoryId = await getOrCreateCategoryId(defaultCategory || p.category);
+        const existing = (p.code ? await db.get('SELECT id FROM products WHERE code = ?', [p.code]) : null)
+          || (p.barcode ? await db.get('SELECT id FROM products WHERE barcode = ?', [p.barcode]) : null);
 
         if (existing) {
           await db.run(`
-            UPDATE products SET name=?, unit=?, price=?, category_id=?, vat_rate=?, stock_qty=?, is_active=?
+            UPDATE products SET name=?, unit=?, price=?, category_id=?, vat_rate=?, stock_qty=?, is_active=?, barcode=COALESCE(?, barcode)
             WHERE id=?
-          `, [p.name, p.unit || null, p.price, categoryId, p.vat_rate || 0, p.stock_qty || 0, p.is_active !== false ? 1 : 0, existing.id]);
+          `, [p.name, p.unit || null, p.price, categoryId, p.vat_rate || 0, p.stock_qty || 0, p.is_active !== false ? 1 : 0, p.barcode || null, existing.id]);
           updated++;
         } else {
           // New products always land as a hidden draft, regardless of the
@@ -313,9 +393,9 @@ router.post('/bulk-import', requireAuth, requireRole('admin'), async (req, res) 
           // each one (adding a photo, confirming branch/quantity) before it
           // ever appears on the storefront.
           await db.run(`
-            INSERT INTO products (name, code, unit, price, category_id, vat_rate, stock_qty, is_active, is_draft)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)
-          `, [p.name, p.code || null, p.unit || null, p.price, categoryId, p.vat_rate || 0, p.stock_qty || 0]);
+            INSERT INTO products (name, code, barcode, unit, price, category_id, vat_rate, stock_qty, is_active, is_draft)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1)
+          `, [p.name, p.code || null, p.barcode || null, p.unit || null, p.price, categoryId, p.vat_rate || 0, p.stock_qty || 0]);
           created++;
         }
       } catch (rowError) {
