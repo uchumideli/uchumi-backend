@@ -3,6 +3,7 @@ const express = require('express');
 const db = require('../db/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { attachCustomerIfPresent, requireCustomerAuth } = require('./customer-auth');
+const { haversineKm, feeForDistance, isPlausibleLocation, loadPricing } = require('../lib/delivery');
 
 const router = express.Router();
 
@@ -11,7 +12,6 @@ function generateOrderCode() {
   return `UCH${n}`;
 }
 
-const KES_PER_KM = 50;
 
 // 2-hour delivery windows, 8am to 10pm, matching what the storefront offers.
 const VALID_DELIVERY_SLOTS = [
@@ -39,18 +39,6 @@ function isSlotStillAvailable(slot) {
   return nowMinutes <= slotEndMinutes;
 }
 
-// Straight-line ("as the crow flies") distance between two GPS points, in km.
-// Not actual driving distance — that would require a paid mapping API.
-function haversineKm(lat1, lng1, lat2, lng2) {
-  const R = 6371; // Earth's radius in km
-  const toRad = (deg) => deg * Math.PI / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
 
 // POST /api/orders — create a new order from the cart
 // Body: { items: [{product_id, qty}], branch_id, customer_lat, customer_lng, delivery_address, phone, customer_name, delivery_slot }
@@ -107,8 +95,11 @@ router.post('/', attachCustomerIfPresent, async (req, res) => {
       orderItems.push({ product, qty: item.qty, unit_price: product.price });
     }
 
-    const distanceKm = haversineKm(branch.latitude, branch.longitude, customer_lat, customer_lng);
-    const deliveryFee = Math.max(0, Math.round(distanceKm * KES_PER_KM));
+    if (!isPlausibleLocation(customer_lat, customer_lng)) {
+      return res.status(400).json({ error: "We couldn't read your location correctly. Please allow location access and try again." });
+    }
+    const distanceKm = haversineKm(branch.latitude, branch.longitude, Number(customer_lat), Number(customer_lng));
+    const deliveryFee = feeForDistance(distanceKm, await loadPricing());
     const total = subtotal + deliveryFee;
     const orderCode = generateOrderCode();
 
