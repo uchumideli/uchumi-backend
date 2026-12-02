@@ -221,6 +221,14 @@ async function initSchema() {
   // each one (adds a photo, confirms quantity/branch) then publishes it,
   // which clears this flag and sets is_active. Existing/manually-added
   // products default to 0 (never drafts) so nothing already live is affected.
+  if (!productColNames.includes('barcode')) {
+    await client.execute('ALTER TABLE products ADD COLUMN barcode TEXT');
+  }
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)');
+  const catCols = (await client.execute('PRAGMA table_info(categories)')).rows.map(c => c.name);
+  if (!catCols.includes('sort_order')) {
+    await client.execute('ALTER TABLE categories ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 100');
+  }
   if (!productColNames.includes('is_draft')) {
     await client.execute('ALTER TABLE products ADD COLUMN is_draft INTEGER NOT NULL DEFAULT 0');
   }
@@ -318,6 +326,9 @@ async function initSchema() {
   if (!staffColNames.includes('branch_id')) {
     await client.execute('ALTER TABLE admin_users ADD COLUMN branch_id INTEGER REFERENCES branches(id)');
   }
+
+  // Official category list + one-time tidy of the old demo categories.
+  await require('./categories').ensureCatalogue({ get, all, run });
 }
 
 module.exports = { client, get, all, run, transaction, initSchema };
