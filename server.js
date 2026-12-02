@@ -16,6 +16,7 @@ const branchesRouter = require('./routes/branches');
 const promoBannersRouter = require('./routes/promo-banners');
 const announcementsRouter = require('./routes/announcements');
 const mpesaRouter = require('./routes/mpesa');
+const deliveryRouter = require('./routes/delivery');
 const { router: customerAuthRouter, attachCustomerIfPresent } = require('./routes/customer-auth');
 
 const app = express();
@@ -36,6 +37,7 @@ app.use('/api/branches', branchesRouter);
 app.use('/api/promo-banners', promoBannersRouter);
 app.use('/api/announcements', announcementsRouter);
 app.use('/api/mpesa', mpesaRouter);
+app.use('/api/delivery', deliveryRouter);
 // Neutral address for Safaricom's payment results (no "mpesa" in the path)
 app.post('/api/payments/hook/:secret', mpesaRouter.callbackHandler);
 app.use('/api/customer-auth', customerAuthRouter);
