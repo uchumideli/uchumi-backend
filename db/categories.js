@@ -5,7 +5,7 @@
 
 const OFFICIAL_CATEGORIES = [
   'Bakery Items', 'Breakfast', 'Cold Drinks', 'Fresh Produce', 'Fresh Products',
-  'Frozen Foods', 'Hot Beverages', 'Sweets and Snacks',
+  'Frozen Foods', 'Hot Beverages', 'Sweets and Snacks', 'Deli', 'Liquor',
   'Households and Cleansing', 'Personal Care'
 ];
 
