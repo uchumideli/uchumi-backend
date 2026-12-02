@@ -44,7 +44,7 @@ function isSlotStillAvailable(slot) {
 // Body: { items: [{product_id, qty}], branch_id, customer_lat, customer_lng, delivery_address, phone, customer_name, delivery_slot }
 router.post('/', attachCustomerIfPresent, async (req, res) => {
   try {
-    const { items, branch_id, customer_lat, customer_lng, delivery_address, phone, customer_name, delivery_slot } = req.body;
+    const { items, branch_id, customer_lat, customer_lng, delivery_address, phone, customer_name, delivery_slot, age_confirmed } = req.body;
 
     if (delivery_slot && !isSlotStillAvailable(delivery_slot)) {
       return res.status(400).json({ error: 'That delivery time has already passed — please choose another slot.' });
@@ -73,7 +73,11 @@ router.post('/', attachCustomerIfPresent, async (req, res) => {
     let vatTotal = 0;
 
     for (const item of items) {
-      const product = await db.get('SELECT * FROM products WHERE id = ? AND is_active = 1', [item.product_id]);
+      const product = await db.get('SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ? AND p.is_active = 1', [item.product_id]);
+      // Alcohol: Kenyan law bars sale to under-18s, so the shopper must confirm their age.
+      if (product && product.category_name === 'Liquor' && !age_confirmed) {
+        return res.status(400).json({ error: 'Alcohol can only be sold to customers aged 18 or over. Please confirm your age at checkout.' });
+      }
       if (!product) {
         return res.status(400).json({ error: `Product ${item.product_id} not found or unavailable` });
       }
