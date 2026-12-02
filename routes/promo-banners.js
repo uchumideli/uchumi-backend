@@ -6,6 +6,10 @@ const { requireAuth, requireRole, JWT_SECRET } = require('../middleware/auth');
 
 const router = express.Router();
 
+// Where a banner can appear on the shop front.
+const PLACEMENTS = ['hero', 'grid', 'favourites', 'bakery', 'liquor', 'deli', 'fresh'];
+const cleanPlacement = v => (PLACEMENTS.includes(v) ? v : 'grid');
+
 function isRequestingAdmin(req) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
@@ -51,7 +55,7 @@ router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
     }
     const result = await db.run(
       'INSERT INTO promo_banners (image_url, title, link_url, sort_order, placement) VALUES (?, ?, ?, ?, ?)',
-      [image_url, title || null, link_url || null, sort_order || 0, placement === 'hero' ? 'hero' : 'grid']
+      [image_url, title || null, link_url || null, sort_order || 0, cleanPlacement(placement)]
     );
     res.status(201).json({ id: result.lastInsertRowid });
   } catch (e) {
@@ -75,7 +79,7 @@ router.put('/:id', requireAuth, requireRole('admin'), async (req, res) => {
 
     await db.run(
       'UPDATE promo_banners SET image_url=?, title=?, link_url=?, sort_order=?, is_active=?, placement=? WHERE id=?',
-      [merged.image_url, merged.title, merged.link_url, merged.sort_order, merged.is_active, merged.placement, req.params.id]
+      [merged.image_url, merged.title, merged.link_url, merged.sort_order, merged.is_active, cleanPlacement(merged.placement), req.params.id]
     );
     res.json({ updated: true });
   } catch (e) {
