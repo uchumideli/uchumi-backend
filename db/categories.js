@@ -27,7 +27,20 @@ const DEMO_IMAGES = {
   '205939218': 'img018.jpg', '150314900': 'img019.jpg'
 };
 
+const SECTION_BY_NAME = { 'Bakery Items': 'bakery', 'Liquor': 'liquor', 'Deli': 'deli', 'Fresh Produce': 'fresh' };
+
 async function ensureCatalogue(db) {
+  // Seed only once. After that the shop owner manages categories themselves
+  // (rename / delete), and we must never bring a deleted one back.
+  const seeded = await db.get("SELECT value FROM settings WHERE key = 'catalogue_seeded'");
+  if (!seeded) await seedCatalogue(db);
+  // Shop-front sections follow the category, not its name, so renaming is safe.
+  for (const [name, key] of Object.entries(SECTION_BY_NAME)) {
+    await db.run('UPDATE categories SET section_key = ? WHERE name = ? AND section_key IS NULL', [key, name]);
+  }
+}
+
+async function seedCatalogue(db) {
   for (let i = 0; i < OFFICIAL_CATEGORIES.length; i++) {
     const name = OFFICIAL_CATEGORIES[i];
     await db.run('INSERT OR IGNORE INTO categories (name) VALUES (?)', [name]);
@@ -49,6 +62,7 @@ async function ensureCatalogue(db) {
   for (const [code, img] of Object.entries(DEMO_IMAGES)) {
     await db.run("UPDATE products SET image_url = ? WHERE code = ? AND (image_url IS NULL OR image_url = '')", [img, code]);
   }
+  await db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('catalogue_seeded', '1')");
 }
 
-module.exports = { OFFICIAL_CATEGORIES, ensureCatalogue };
+module.exports = { OFFICIAL_CATEGORIES, ensureCatalogue, seedCatalogue };
