@@ -32,7 +32,7 @@ router.get('/', async (req, res) => {
     const showInactiveToo = include_inactive === '1' && isRequestingAdmin(req);
 
     let sql = `
-      SELECT p.*, c.name AS category_name, b.name AS branch_name
+      SELECT p.*, c.name AS category_name, c.section_key AS category_section, b.name AS branch_name
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
       LEFT JOIN branches b ON b.id = p.branch_id
@@ -71,7 +71,7 @@ router.get('/', async (req, res) => {
 router.get('/drafts', requireAuth, requireRole('admin'), async (req, res) => {
   try {
     const rows = await db.all(`
-      SELECT p.*, c.name AS category_name, b.name AS branch_name
+      SELECT p.*, c.name AS category_name, c.section_key AS category_section, b.name AS branch_name
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
       LEFT JOIN branches b ON b.id = p.branch_id
@@ -135,7 +135,7 @@ router.put('/:id/photo', requireAuth, requireRole(...STAFF), async (req, res) =>
 router.get('/:id', async (req, res) => {
   try {
     const row = await db.get(`
-      SELECT p.*, c.name AS category_name
+      SELECT p.*, c.name AS category_name, c.section_key AS category_section
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
       WHERE p.id = ?
@@ -156,7 +156,9 @@ router.get('/:id', async (req, res) => {
 // GET /api/categories — list all categories
 router.get('/meta/categories', async (req, res) => {
   try {
-    const rows = await db.all('SELECT * FROM categories ORDER BY sort_order ASC, name ASC');
+    const rows = await db.all(`
+      SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS product_count
+      FROM categories c ORDER BY c.sort_order ASC, c.name ASC`);
     res.json(rows);
   } catch (e) {
     console.error(e);
@@ -176,6 +178,47 @@ router.post('/meta/categories', requireAuth, requireRole('admin'), async (req, r
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Failed to create category' });
+  }
+});
+
+// PUT /api/products/meta/categories/:id — rename a category (admin)
+router.put('/meta/categories/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 60) return res.status(400).json({ error: 'Category name must be 2–60 characters' });
+    const cat = await db.get('SELECT id FROM categories WHERE id = ?', [req.params.id]);
+    if (!cat) return res.status(404).json({ error: 'Category not found' });
+    const dup = await db.get('SELECT id FROM categories WHERE LOWER(name) = ? AND id <> ?', [name.toLowerCase(), req.params.id]);
+    if (dup) return res.status(409).json({ error: 'Another category already has that name' });
+    await db.run('UPDATE categories SET name = ? WHERE id = ?', [name, req.params.id]);
+    res.json({ updated: true, name });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to rename category' });
+  }
+});
+
+// DELETE /api/products/meta/categories/:id?move_to=<id> — delete a category (admin).
+// If it still has products they must be moved to another category first.
+router.delete('/meta/categories/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    const cat = await db.get('SELECT id, name FROM categories WHERE id = ?', [req.params.id]);
+    if (!cat) return res.status(404).json({ error: 'Category not found' });
+    const n = (await db.get('SELECT COUNT(*) AS n FROM products WHERE category_id = ?', [cat.id])).n;
+    if (n > 0) {
+      const moveTo = Number(req.query.move_to);
+      if (!moveTo || moveTo === cat.id) {
+        return res.status(409).json({ error: `${n} product(s) are in "${cat.name}". Choose a category to move them to.`, product_count: n });
+      }
+      const target = await db.get('SELECT id FROM categories WHERE id = ?', [moveTo]);
+      if (!target) return res.status(400).json({ error: 'The category to move products to was not found' });
+      await db.run('UPDATE products SET category_id = ? WHERE category_id = ?', [moveTo, cat.id]);
+    }
+    await db.run('DELETE FROM categories WHERE id = ?', [cat.id]);
+    res.json({ deleted: true, moved: n });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to delete category' });
   }
 });
 
