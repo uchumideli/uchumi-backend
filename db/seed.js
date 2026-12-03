@@ -99,6 +99,7 @@ async function seedProducts() {
     `, [p.name, p.code, p.unit, p.price, p.original_price || null, cat.id, p.vat_rate, p.description, p.stock_qty]);
   }
 
+  await require('./categories').seedCatalogue(db);
   await require('./categories').ensureCatalogue(db);
   console.log(`Seed complete: ${CATEGORIES.length} categories, ${PRODUCTS.length} products.`);
 }
