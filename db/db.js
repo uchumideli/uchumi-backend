@@ -229,6 +229,9 @@ async function initSchema() {
   }
   await client.execute('CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)');
   const catCols = (await client.execute('PRAGMA table_info(categories)')).rows.map(c => c.name);
+  if (!catCols.includes('section_key')) {
+    await client.execute('ALTER TABLE categories ADD COLUMN section_key TEXT');
+  }
   if (!catCols.includes('sort_order')) {
     await client.execute('ALTER TABLE categories ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 100');
   }
