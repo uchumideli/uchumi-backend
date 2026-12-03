@@ -73,9 +73,9 @@ router.post('/', attachCustomerIfPresent, async (req, res) => {
     let vatTotal = 0;
 
     for (const item of items) {
-      const product = await db.get('SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ? AND p.is_active = 1', [item.product_id]);
+      const product = await db.get('SELECT p.*, c.name AS category_name, c.section_key AS category_section FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ? AND p.is_active = 1', [item.product_id]);
       // Alcohol: Kenyan law bars sale to under-18s, so the shopper must confirm their age.
-      if (product && product.category_name === 'Liquor' && !age_confirmed) {
+      if (product && product.category_section === 'liquor' && !age_confirmed) {
         return res.status(400).json({ error: 'Alcohol can only be sold to customers aged 18 or over. Please confirm your age at checkout.' });
       }
       if (!product) {
