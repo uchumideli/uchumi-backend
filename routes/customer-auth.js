@@ -126,6 +126,44 @@ router.get('/me', attachCustomerIfPresent, requireCustomerAuth, (req, res) => {
   res.json(publicCustomer(req.customer));
 });
 
+// PUT /api/customer-auth/me — edit own name and phone
+router.put('/me', attachCustomerIfPresent, requireCustomerAuth, async (req, res) => {
+  try {
+    const first = String(req.body.first_name || '').trim();
+    const last = String(req.body.last_name || '').trim();
+    const phone = String(req.body.phone || '').trim();
+    if (!first || !last || !phone) return res.status(400).json({ error: 'First name, last name and phone are required' });
+    if (!/^[0-9+][0-9\s-]{8,14}$/.test(phone)) return res.status(400).json({ error: 'Enter a valid phone number' });
+    const clash = await db.get('SELECT id FROM customers WHERE phone = ? AND id <> ?', [phone, req.customer.id]);
+    if (clash) return res.status(400).json({ error: 'Another account already uses that phone number' });
+    await db.run('UPDATE customers SET name=?, first_name=?, last_name=?, phone=? WHERE id=?',
+      [`${first} ${last}`, first, last, phone, req.customer.id]);
+    const customer = await db.get('SELECT * FROM customers WHERE id = ?', [req.customer.id]);
+    res.json({ customer: publicCustomer(customer) });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Could not update your details' });
+  }
+});
+
+// POST /api/customer-auth/change-password — needs the current password
+router.post('/change-password', attachCustomerIfPresent, requireCustomerAuth, async (req, res) => {
+  try {
+    const { current_password, new_password } = req.body;
+    if (!current_password || !new_password) return res.status(400).json({ error: 'Current and new password are required' });
+    if (String(new_password).length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters' });
+    const row = await db.get('SELECT password_hash FROM customers WHERE id = ?', [req.customer.id]);
+    if (!row || !row.password_hash || !bcrypt.compareSync(current_password, row.password_hash)) {
+      return res.status(401).json({ error: 'Your current password is incorrect' });
+    }
+    await db.run('UPDATE customers SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(new_password, 10), req.customer.id]);
+    res.json({ changed: true });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Could not change your password' });
+  }
+});
+
 // POST /api/customer-auth/forgot-password
 // Body: { email, frontend_url } — frontend_url is the storefront's own
 // origin (e.g. https://your-site.netlify.app), sent by the page itself so
